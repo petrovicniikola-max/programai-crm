@@ -17,6 +17,7 @@ import { LeaveDecisionDto } from './dto/decision.dto';
 import { parseDateOnly, formatDateOnly, calendarYear } from './leave-date.util';
 import { LeaveDocumentService } from './leave-document.service';
 import { LeaveEmailService } from './leave-email.service';
+import { ensureSerbianPublicHolidays } from './serbian-public-holidays';
 
 const ACTIVE_STATUSES: LeaveRequestStatus[] = [
   LeaveRequestStatus.PENDING,
@@ -34,6 +35,7 @@ export class LeaveService {
   ) {}
 
   private async holidaySet(tenantId: string): Promise<Set<string>> {
+    await ensureSerbianPublicHolidays(this.prisma, tenantId);
     const rows = await this.prisma.publicHoliday.findMany({ where: { tenantId } });
     const set = new Set<string>();
     for (const h of rows) {
@@ -531,6 +533,7 @@ export class LeaveService {
     actor: { userId: string; role: string },
     query: { month?: string; scope?: 'company' | 'my'; userId?: string },
   ) {
+    await ensureSerbianPublicHolidays(this.prisma, tenantId);
     const monthStr = query.month ?? formatDateOnly(new Date()).slice(0, 7);
     const [y, m] = monthStr.split('-').map(Number);
     const start = new Date(y, m - 1, 1);

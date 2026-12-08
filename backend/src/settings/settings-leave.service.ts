@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PatchLeaveSettingsDto, CreateHolidayDto } from './dto/leave-settings.dto';
 import { parseDateOnly } from '../leave/leave-date.util';
+import { ensureSerbianPublicHolidays } from '../leave/serbian-public-holidays';
 import { DEFAULT_SENIORITY_TABLE } from '../leave/leave-balance.service';
 
 @Injectable()
@@ -51,6 +52,7 @@ export class SettingsLeaveService {
   }
 
   async listHolidays(tenantId: string) {
+    await ensureSerbianPublicHolidays(this.prisma, tenantId);
     return this.prisma.publicHoliday.findMany({
       where: { tenantId },
       orderBy: { date: 'asc' },

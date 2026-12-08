@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { WorkingDaysCalculator } from './working-days.calculator';
 import { formatDateOnly } from './leave-date.util';
+import { ensureSerbianPublicHolidays } from './serbian-public-holidays';
 import {
   AlignmentType,
   Document,
@@ -144,6 +145,7 @@ export class LeaveDocumentService {
     const leaveSettings = tenant?.leaveSettings;
     const branding = tenant?.settings;
 
+    await ensureSerbianPublicHolidays(this.prisma, tenantId);
     const holidays = await this.prisma.publicHoliday.findMany({ where: { tenantId } });
     const holidaySet = new Set(holidays.map((h) => formatDateOnly(new Date(h.date))));
     const returnDate = this.calculator.firstWorkingDayAfter(request.endDate, holidaySet);
