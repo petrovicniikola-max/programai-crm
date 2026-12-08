@@ -6,11 +6,45 @@ name: Deploy to production
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
+      - name: Check whether GitHub can reach the Pi
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import ipaddress, os, socket
+          host = os.environ.get("SERVER_HOST", "").strip()
+          if not host:
+              print("SERVER_HOST is empty.")
+              raise SystemExit(1)
+          try:
+              ip = socket.getaddrinfo(host, 22)[0][4][0]
+          except OSError as e:
+              print(f"DNS failed ({type(e).__name__}). GitHub cannot resolve SERVER_HOST.")
+              print("A LAN name such as CRM only works on the home network.")
+              raise SystemExit(1)
+          addr = ipaddress.ip_address(ip)
+          if addr.is_private or addr.is_loopback or addr.is_link_local:
+              print("SERVER_HOST resolves to a private address.")
+              print("GitHub runners are on the internet and cannot open that address.")
+              raise SystemExit(2)
+          print("SERVER_HOST resolves to a public address. The address is not printed.")
+          PY
+          echo "Probing TCP port 22 for 15s..."
+          if timeout 15 bash -c 'echo >/dev/tcp/"$1"/22' _ "$SERVER_HOST"; then
+            echo "Port 22 accepted a connection."
+          else
+            echo "Port 22 did not answer within 15s."
+            echo "The address is public, but SSH is closed or filtered, so deploy never reaches the Pi."
+            exit 3
+          fi
       - name: Deploy via SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
@@ -22,7 +56,7 @@ jobs:
           echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "${SERVER_USER}@${SERVER_HOST}" '
+          ssh -i ~/.ssh/deploy_key -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new "${SERVER_USER}@${SERVER_HOST}" '
             set -e
             COMPOSE="docker compose -p opt -f /opt/docker-compose.prod.yml --env-file /opt/.env"
             LOCKDIR="/tmp/programai-deploy.lockdir"
