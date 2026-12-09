@@ -23,17 +23,25 @@ function computeSubDistributorName(distributorName?: string | null): string | nu
   return sub || null;
 }
 
-/** Current calendar month key (YYYY-MM) in Europe/Belgrade. */
-export function belgradeCurrentMonthKey(now = new Date()): string {
+/** Calendar month key (YYYY-MM) in Europe/Belgrade for an instant. */
+export function belgradeMonthKeyFromDate(date: Date): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: BELGRADE_TZ,
     year: 'numeric',
     month: '2-digit',
-  }).formatToParts(now);
+  }).formatToParts(date);
   const year = parts.find((p) => p.type === 'year')?.value;
   const month = parts.find((p) => p.type === 'month')?.value;
   return `${year}-${month}`;
 }
+
+/** Current calendar month key (YYYY-MM) in Europe/Belgrade. */
+export function belgradeCurrentMonthKey(now = new Date()): string {
+  return belgradeMonthKeyFromDate(now);
+}
+
+/** Last selectable month for Novi klijenti month/year picker. */
+export const NEW_GROWTH_LATEST_MONTH = '2030-12';
 
 /**
  * Convert a Europe/Belgrade wall-clock local time to a UTC Date
@@ -301,9 +309,39 @@ export class DeviceService {
   /**
    * Monthly growth after Teron upload: devices/companies whose createdAt
    * falls in the selected Europe/Belgrade calendar month (first create only).
+   * Also returns selectable month bounds: first CRM datum → 2030-12.
    */
   async newGrowth(tenantId: string, monthParam?: string) {
-    const month = monthParam?.trim() || belgradeCurrentMonthKey();
+    const currentMonth = belgradeCurrentMonthKey();
+    const [earliestDevice, earliestCompany] = await Promise.all([
+      this.prisma.device.findFirst({
+        where: { tenantId },
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      }),
+      this.prisma.company.findFirst({
+        where: { tenantId },
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      }),
+    ]);
+
+    const earliestDates = [earliestDevice?.createdAt, earliestCompany?.createdAt].filter(
+      (d): d is Date => d instanceof Date,
+    );
+    const earliestMonth =
+      earliestDates.length > 0
+        ? belgradeMonthKeyFromDate(new Date(Math.min(...earliestDates.map((d) => d.getTime()))))
+        : currentMonth;
+    const latestMonth = NEW_GROWTH_LATEST_MONTH;
+
+    let month = monthParam?.trim() || currentMonth;
+    if (!MONTH_RE.test(month)) {
+      throw new BadRequestException('Mesec mora biti u obliku YYYY-MM');
+    }
+    if (month < earliestMonth) month = earliestMonth;
+    if (month > latestMonth) month = latestMonth;
+
     const { gte, lt } = belgradeMonthRange(month);
     const createdAt = { gte, lt };
 
@@ -322,6 +360,8 @@ export class DeviceService {
 
     return {
       month,
+      earliestMonth,
+      latestMonth,
       newDevicesCount,
       newCompaniesCount,
       devices: devices.map((d) => ({
