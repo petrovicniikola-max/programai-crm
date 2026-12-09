@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -155,7 +156,13 @@ export class TravelOrdersService {
       decisionDate,
       settlementDate,
     };
-    const files = await this.documents.write(docInput);
+    let files: { nalogName: string; odlukaName: string };
+    try {
+      files = await this.documents.write(docInput);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Nepoznata greška pri izradi dokumenta';
+      throw new InternalServerErrorException(`Izrada putnog naloga nije uspela: ${detail}`);
+    }
     const nalog = await this.documents.read(order.id, files.nalogName);
     const odluka = await this.documents.read(order.id, files.odlukaName);
     const mail = await this.email.send(tenantId, {
