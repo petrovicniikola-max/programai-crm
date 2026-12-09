@@ -28,6 +28,15 @@ const HEADER_ALIASES: Record<string, string[]> = {
   sufEnvironment: ['suf okruzenje', 'suf okruženje', 'suf'],
   paymentType: ['tip placanja', 'tip plaćanja', 'payment type'],
   licenceKey: ['bezbednosni element', 'bezbednosni', 'licence key'],
+  /** Explicit sheet date column for Novi klijenti (preferred over validFrom). */
+  tableDate: [
+    'datum registracije',
+    'datum aktivacije',
+    'datum unosa',
+    'datum kreiranja',
+    'datum',
+    'date',
+  ],
   validFrom: ['vazenje od', 'važenje od', 'valid from'],
   validTo: ['vazenje do', 'važenje do', 'valid to'],
   licenceValidTo: ['vazenje licence', 'važenje licence', 'licence expiry'],
@@ -64,7 +73,10 @@ function parseSerbianDate(raw: string): Date | null {
   const s = raw.trim();
   if (!s || s === '-') return null;
   const m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\.\s*(\d{1,2}):(\d{1,2}))?/);
-  if (!m) return null;
+  if (!m) {
+    const iso = Date.parse(s);
+    return Number.isNaN(iso) ? null : new Date(iso);
+  }
   const day = parseInt(m[1], 10);
   const month = parseInt(m[2], 10) - 1;
   const year = parseInt(m[3], 10);
@@ -72,6 +84,39 @@ function parseSerbianDate(raw: string): Date | null {
   const min = m[5] != null ? parseInt(m[5], 10) : 0;
   const d = new Date(year, month, day, hour, min);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Parse a Teron cell as Date (Excel Date, serial number, Serbian or ISO string). */
+function parseCellDate(value: unknown): Date | null {
+  if (value == null || value === '') return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+  if (typeof value === 'object' && value !== null && 'result' in value) {
+    return parseCellDate((value as { result: unknown }).result);
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // Excel serial date (days since 1899-12-30)
+    const ms = Date.UTC(1899, 11, 30) + value * 86400000;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return parseSerbianDate(cellStr(value));
+}
+
+function getColDate(row: unknown[], col: Record<string, number>, field: string): Date | null {
+  const i = col[field];
+  if (i == null || i < 0 || i >= row.length) return null;
+  return parseCellDate(row[i]);
+}
+
+/** Prefer explicit Datum column, else Važenje od. */
+function rowTableDate(row: unknown[], col: Record<string, number>): Date | null {
+  return getColDate(row, col, 'tableDate') || getColDate(row, col, 'validFrom');
+}
+
+function earlierDate(a: Date | null | undefined, b: Date | null | undefined): Date | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return a.getTime() <= b.getTime() ? a : b;
 }
 
 function mapDeviceStatus(raw: string): DeviceStatus {
@@ -164,13 +209,13 @@ export class DeviceTeronImportService {
       return result;
     }
 
-    const companyByKey = new Map<string, string>();
+    const companyByKey = new Map<string, { id: string; tableDate: Date | null }>();
     const existingCompanies = await this.prisma.company.findMany({
       where: { tenantId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, tableDate: true },
     });
     for (const c of existingCompanies) {
-      companyByKey.set(normalizeNameKey(c.name), c.id);
+      companyByKey.set(normalizeNameKey(c.name), { id: c.id, tableDate: c.tableDate });
     }
     let companySeq = existingCompanies.length;
 
@@ -183,19 +228,39 @@ export class DeviceTeronImportService {
       distributorByKey.set(normalizeNameKey(d.name), d.id);
     }
 
-    const resolveCompany = async (displayName: string): Promise<string | null> => {
+    const resolveCompany = async (
+      displayName: string,
+      sheetDate?: Date | null,
+    ): Promise<string | null> => {
       const trimmed = displayName.trim();
       if (!trimmed || trimmed === '-') return null;
       const key = normalizeNameKey(trimmed);
       const cached = companyByKey.get(key);
-      if (cached) return cached;
+      if (cached) {
+        const next = earlierDate(cached.tableDate, sheetDate);
+        if (next && cached.tableDate?.getTime() !== next.getTime()) {
+          await this.prisma.company.update({
+            where: { id: cached.id },
+            data: { tableDate: next },
+          });
+          cached.tableDate = next;
+        }
+        return cached.id;
+      }
 
       const matches = await this.prisma.company.findMany({
         where: { tenantId, name: { equals: trimmed, mode: 'insensitive' } },
-        select: { id: true, name: true },
+        select: { id: true, name: true, tableDate: true },
       });
       if (matches.length === 1) {
-        companyByKey.set(key, matches[0].id);
+        const next = earlierDate(matches[0].tableDate, sheetDate);
+        if (next && matches[0].tableDate?.getTime() !== next.getTime()) {
+          await this.prisma.company.update({
+            where: { id: matches[0].id },
+            data: { tableDate: next },
+          });
+        }
+        companyByKey.set(key, { id: matches[0].id, tableDate: next ?? matches[0].tableDate });
         return matches[0].id;
       }
 
@@ -205,9 +270,10 @@ export class DeviceTeronImportService {
           tenantId,
           key: `C-${String(companySeq).padStart(6, '0')}`,
           name: trimmed,
+          tableDate: sheetDate ?? undefined,
         },
       });
-      companyByKey.set(key, created.id);
+      companyByKey.set(key, { id: created.id, tableDate: created.tableDate });
       result.companiesCreated += 1;
       return created.id;
     };
@@ -235,9 +301,10 @@ export class DeviceTeronImportService {
           continue;
         }
 
+        const sheetDate = rowTableDate(row, col);
         const companyName = getCol(row, col, 'companyName');
         const distributorName = getCol(row, col, 'distributorName');
-        const companyId = companyName ? await resolveCompany(companyName) : null;
+        const companyId = companyName ? await resolveCompany(companyName, sheetDate) : null;
         const distributorId = distributorName ? await resolveDistributor(distributorName) : null;
 
         const nameRaw = getCol(row, col, 'name');
@@ -281,15 +348,27 @@ export class DeviceTeronImportService {
 
         let deviceId: string;
         if (existing) {
+          const nextTableDate = earlierDate(existing.tableDate, sheetDate);
           await this.prisma.device.update({
             where: { id: existing.id },
-            data: deviceData,
+            data: {
+              ...deviceData,
+              ...(nextTableDate &&
+              existing.tableDate?.getTime() !== nextTableDate.getTime()
+                ? { tableDate: nextTableDate }
+                : {}),
+            },
           });
           deviceId = existing.id;
           result.updated += 1;
         } else {
           const created = await this.prisma.device.create({
-            data: { tenantId, serialNo, ...deviceData },
+            data: {
+              tenantId,
+              serialNo,
+              ...deviceData,
+              tableDate: sheetDate ?? new Date(),
+            },
           });
           deviceId = created.id;
           result.created += 1;
@@ -299,9 +378,8 @@ export class DeviceTeronImportService {
         const licenceKeyRaw = getCol(row, col, 'licenceKey');
         const licenceKey = licenceKeyRaw && licenceKeyRaw !== '-' ? licenceKeyRaw : null;
         let validTo =
-          parseSerbianDate(getCol(row, col, 'licenceValidTo')) ||
-          parseSerbianDate(getCol(row, col, 'validTo'));
-        const validFrom = parseSerbianDate(getCol(row, col, 'validFrom'));
+          getColDate(row, col, 'licenceValidTo') || getColDate(row, col, 'validTo');
+        const validFrom = getColDate(row, col, 'validFrom');
 
         if (!validTo && !validFrom && !licenceKey) continue;
         if (!validTo) validTo = validFrom ? new Date(validFrom.getTime()) : new Date();

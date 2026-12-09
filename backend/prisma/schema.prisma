@@ -518,6 +518,8 @@ model Company {
   mb         String?
   tenantId   String
   tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// Date from Teron sheet (Važenje od / Datum) used for Novi klijenti month bucketing.
+  tableDate  DateTime?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   contacts   Contact[]
@@ -535,6 +537,7 @@ model Company {
   projects                    Project[]
 
   @@unique([tenantId, key])
+  @@index([tenantId, tableDate])
 }
 
 model SalesDirectoryRow {
@@ -893,6 +896,8 @@ model Device {
   serialNo   String?
   status     DeviceStatus @default(ACTIVE)
   notes      String?
+  /// Date from Teron sheet (Važenje od / Datum) used for Novi klijenti month bucketing.
+  tableDate  DateTime?
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
   licences   Licence[]
@@ -908,6 +913,7 @@ model Device {
   mdmProfileName       String?
 
   @@index([tenantId, companyId, updatedAt])
+  @@index([tenantId, tableDate])
   @@unique([tenantId, serialNo])
 }
 

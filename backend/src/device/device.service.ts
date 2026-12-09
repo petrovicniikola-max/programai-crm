@@ -307,28 +307,42 @@ export class DeviceService {
   }
 
   /**
-   * Monthly growth after Teron upload: devices/companies whose createdAt
-   * falls in the selected Europe/Belgrade calendar month (first create only).
-   * Also returns selectable month bounds: first CRM datum → 2030-12.
+   * Monthly growth by Teron sheet date (tableDate / Važenje od), not import time.
+   * Falls back to createdAt when tableDate is still null.
+   * Selectable bounds: earliest table/created date → 2030-12.
    */
   async newGrowth(tenantId: string, monthParam?: string) {
     const currentMonth = belgradeCurrentMonthKey();
-    const [earliestDevice, earliestCompany] = await Promise.all([
-      this.prisma.device.findFirst({
-        where: { tenantId },
-        orderBy: { createdAt: 'asc' },
-        select: { createdAt: true },
-      }),
-      this.prisma.company.findFirst({
-        where: { tenantId },
-        orderBy: { createdAt: 'asc' },
-        select: { createdAt: true },
-      }),
-    ]);
+    const [earliestDeviceByTable, earliestDeviceByCreated, earliestCompanyByTable, earliestCompanyByCreated] =
+      await Promise.all([
+        this.prisma.device.findFirst({
+          where: { tenantId, tableDate: { not: null } },
+          orderBy: { tableDate: 'asc' },
+          select: { tableDate: true },
+        }),
+        this.prisma.device.findFirst({
+          where: { tenantId },
+          orderBy: { createdAt: 'asc' },
+          select: { createdAt: true },
+        }),
+        this.prisma.company.findFirst({
+          where: { tenantId, tableDate: { not: null } },
+          orderBy: { tableDate: 'asc' },
+          select: { tableDate: true },
+        }),
+        this.prisma.company.findFirst({
+          where: { tenantId },
+          orderBy: { createdAt: 'asc' },
+          select: { createdAt: true },
+        }),
+      ]);
 
-    const earliestDates = [earliestDevice?.createdAt, earliestCompany?.createdAt].filter(
-      (d): d is Date => d instanceof Date,
-    );
+    const earliestDates = [
+      earliestDeviceByTable?.tableDate,
+      earliestDeviceByCreated?.createdAt,
+      earliestCompanyByTable?.tableDate,
+      earliestCompanyByCreated?.createdAt,
+    ].filter((d): d is Date => d instanceof Date);
     const earliestMonth =
       earliestDates.length > 0
         ? belgradeMonthKeyFromDate(new Date(Math.min(...earliestDates.map((d) => d.getTime()))))
@@ -343,18 +357,21 @@ export class DeviceService {
     if (month > latestMonth) month = latestMonth;
 
     const { gte, lt } = belgradeMonthRange(month);
-    const createdAt = { gte, lt };
+    /** Match rows whose sheet date (or createdAt fallback) falls in the month. */
+    const inMonth = {
+      OR: [{ tableDate: { gte, lt } }, { tableDate: null, createdAt: { gte, lt } }],
+    };
 
     const [newDevicesCount, newCompaniesCount, devices] = await Promise.all([
-      this.prisma.device.count({ where: { tenantId, createdAt } }),
-      this.prisma.company.count({ where: { tenantId, createdAt } }),
+      this.prisma.device.count({ where: { tenantId, ...inMonth } }),
+      this.prisma.company.count({ where: { tenantId, ...inMonth } }),
       this.prisma.device.findMany({
-        where: { tenantId, createdAt },
+        where: { tenantId, ...inMonth },
         include: {
           company: { select: { name: true } },
           distributor: { select: { name: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ tableDate: 'desc' }, { createdAt: 'desc' }],
       }),
     ]);
 
@@ -364,15 +381,20 @@ export class DeviceService {
       latestMonth,
       newDevicesCount,
       newCompaniesCount,
-      devices: devices.map((d) => ({
-        id: d.id,
-        serialNo: d.serialNo ?? '',
-        name: d.name,
-        status: d.status,
-        createdAt: d.createdAt.toISOString(),
-        companyName: d.company?.name ?? null,
-        distributorName: d.distributor?.name ?? null,
-      })),
+      devices: devices.map((d) => {
+        const effective = d.tableDate ?? d.createdAt;
+        return {
+          id: d.id,
+          serialNo: d.serialNo ?? '',
+          name: d.name,
+          status: d.status,
+          /** Effective date used for month bucketing (tableDate preferred). */
+          tableDate: effective.toISOString(),
+          createdAt: effective.toISOString(),
+          companyName: d.company?.name ?? null,
+          distributorName: d.distributor?.name ?? null,
+        };
+      }),
     };
   }
 
