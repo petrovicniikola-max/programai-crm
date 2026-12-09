@@ -260,6 +260,34 @@ export class DeviceController {
 
 
 
+  @Get('new-growth')
+
+  @UseGuards(PermissionsGuard)
+
+  @RequirePermission('devices', 'view')
+
+  @ApiOperation({
+
+    summary: 'New devices/companies in a calendar month (Europe/Belgrade), for Novi klijenti',
+
+  })
+
+  @ApiQuery({ name: 'month', required: false, description: 'YYYY-MM (default: current Belgrade month)' })
+
+  newGrowth(
+
+    @CurrentUser('tenantId') tenantId: string,
+
+    @Query('month') month?: string,
+
+  ) {
+
+    return this.deviceService.newGrowth(tenantId, month);
+
+  }
+
+
+
   @Post()
 
   @UseGuards(PermissionsGuard)
