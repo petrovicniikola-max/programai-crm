@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+  BadRequestException,
+} from '@nestjs/common';
 import { DeviceStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../settings/audit-log.service';
@@ -7,12 +12,89 @@ import { UpdateDeviceDto } from './dto/update-device.dto';
 import { ListDevicesQueryDto } from './dto/list-devices-query.dto';
 import { DistributorService } from '../distributor/distributor.service';
 
+const BELGRADE_TZ = 'Europe/Belgrade';
+const MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
 function computeSubDistributorName(distributorName?: string | null): string | null {
   const n = (distributorName ?? '').trim();
   const idx = n.indexOf('/');
   if (idx === -1) return null;
   const sub = n.slice(idx + 1).trim();
   return sub || null;
+}
+
+/** Current calendar month key (YYYY-MM) in Europe/Belgrade. */
+export function belgradeCurrentMonthKey(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: BELGRADE_TZ,
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(now);
+  const year = parts.find((p) => p.type === 'year')?.value;
+  const month = parts.find((p) => p.type === 'month')?.value;
+  return `${year}-${month}`;
+}
+
+/**
+ * Convert a Europe/Belgrade wall-clock local time to a UTC Date
+ * (handles CET/CEST without an external timezone library).
+ */
+function belgradeLocalToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+): Date {
+  const wantedAsUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone: BELGRADE_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const wallAsUtc = (instantMs: number) => {
+    const parts = Object.fromEntries(
+      dtf
+        .formatToParts(new Date(instantMs))
+        .filter((p) => p.type !== 'literal')
+        .map((p) => [p.type, p.value]),
+    );
+    return Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour),
+      Number(parts.minute),
+      Number(parts.second),
+    );
+  };
+  let guess = wantedAsUtc;
+  for (let i = 0; i < 3; i++) {
+    const offset = wallAsUtc(guess) - guess;
+    guess = wantedAsUtc - offset;
+  }
+  return new Date(guess);
+}
+
+/** Inclusive start / exclusive end of calendar month in Europe/Belgrade. */
+export function belgradeMonthRange(month: string): { gte: Date; lt: Date } {
+  const match = MONTH_RE.exec(month);
+  if (!match) {
+    throw new BadRequestException('Mesec mora biti u obliku YYYY-MM');
+  }
+  const year = Number(match[1]);
+  const mon = Number(match[2]);
+  const gte = belgradeLocalToUtc(year, mon, 1, 0, 0, 0);
+  const nextMonth = mon === 12 ? 1 : mon + 1;
+  const nextYear = mon === 12 ? year + 1 : year;
+  const lt = belgradeLocalToUtc(nextYear, nextMonth, 1, 0, 0, 0);
+  return { gte, lt };
 }
 
 @Injectable()
@@ -214,6 +296,44 @@ export class DeviceService {
       where: { tenantId, status: 'ACTIVE' },
     });
     return { activeCount };
+  }
+
+  /**
+   * Monthly growth after Teron upload: devices/companies whose createdAt
+   * falls in the selected Europe/Belgrade calendar month (first create only).
+   */
+  async newGrowth(tenantId: string, monthParam?: string) {
+    const month = monthParam?.trim() || belgradeCurrentMonthKey();
+    const { gte, lt } = belgradeMonthRange(month);
+    const createdAt = { gte, lt };
+
+    const [newDevicesCount, newCompaniesCount, devices] = await Promise.all([
+      this.prisma.device.count({ where: { tenantId, createdAt } }),
+      this.prisma.company.count({ where: { tenantId, createdAt } }),
+      this.prisma.device.findMany({
+        where: { tenantId, createdAt },
+        include: {
+          company: { select: { name: true } },
+          distributor: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    return {
+      month,
+      newDevicesCount,
+      newCompaniesCount,
+      devices: devices.map((d) => ({
+        id: d.id,
+        serialNo: d.serialNo ?? '',
+        name: d.name,
+        status: d.status,
+        createdAt: d.createdAt.toISOString(),
+        companyName: d.company?.name ?? null,
+        distributorName: d.distributor?.name ?? null,
+      })),
+    };
   }
 
   /** CSV export with same filters as findAll */
