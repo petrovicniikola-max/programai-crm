@@ -17,6 +17,8 @@ jobs:
       - name: Deploy on Pi
         run: |
           set -euo pipefail
+          git config --global --add safe.directory /opt/programai-crm
+          git config --global --add safe.directory /opt/programai-frontend
           COMPOSE="docker compose -p opt -f /opt/docker-compose.prod.yml --env-file /opt/.env"
           LOCKDIR="/tmp/programai-deploy.lockdir"
           echo "→ Waiting for deploy lock..."
