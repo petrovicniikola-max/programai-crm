@@ -104,8 +104,28 @@ export class TravelOrderDocumentService {
     };
   }
 
+  private async resolveNalogTemplate(): Promise<string> {
+    // Nest assets land in dist/travel-orders/..., while compiled JS is under dist/src/travel-orders/.
+    const candidates = [
+      path.join(__dirname, 'templates', 'putni-nalog.pdf'),
+      path.join(__dirname, '..', '..', 'travel-orders', 'templates', 'putni-nalog.pdf'),
+      path.join(process.cwd(), 'dist', 'travel-orders', 'templates', 'putni-nalog.pdf'),
+      path.join(process.cwd(), 'dist', 'src', 'travel-orders', 'templates', 'putni-nalog.pdf'),
+      path.join(process.cwd(), 'src', 'travel-orders', 'templates', 'putni-nalog.pdf'),
+    ];
+    for (const candidate of candidates) {
+      try {
+        await fs.access(candidate);
+        return candidate;
+      } catch {
+        // try next
+      }
+    }
+    throw new Error(`putni-nalog.pdf nije pronađen. Pokušano: ${candidates.join(' | ')}`);
+  }
+
   private async nalogPdf(order: TravelOrderDocInput): Promise<Buffer> {
-    const templatePath = path.join(__dirname, 'templates', 'putni-nalog.pdf');
+    const templatePath = await this.resolveNalogTemplate();
     const pdf = await PDFDocument.load(await fs.readFile(templatePath));
     const form = pdf.getForm();
     const font = await pdf.embedFont(StandardFonts.Helvetica);

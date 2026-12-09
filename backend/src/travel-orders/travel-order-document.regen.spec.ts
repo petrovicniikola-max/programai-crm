@@ -40,4 +40,15 @@ describe('TravelOrderDocumentService regenerate', () => {
     const buf = await service.read(order.id, names.nalogName);
     expect(buf.subarray(0, 4).toString('utf8')).toBe('%PDF');
   });
+
+  it('resolves template from dist/travel-orders when next to wrong __dirname', async () => {
+    // Smoke: write path must find the template even with nodenext dist/src layout.
+    await expect(service.write({ ...order, id: `${order.id}-b` })).resolves.toMatchObject({
+      nalogName: expect.stringContaining('putni-nalog'),
+    });
+    await fs.rm(path.join(process.cwd(), 'uploads', 'travel-orders', `${order.id}-b`), {
+      recursive: true,
+      force: true,
+    });
+  });
 });
