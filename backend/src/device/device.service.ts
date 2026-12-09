@@ -308,8 +308,8 @@ export class DeviceService {
 
   /**
    * Monthly growth by Teron sheet date (tableDate / Važenje od), not import time.
-   * Falls back to createdAt when tableDate is still null.
-   * Selectable bounds: earliest table/created date → 2030-12.
+   * New company = first company date also in the month (else existing client + new device).
+   * Churned = last Licence.validTo falls in the month (no coverage after month end).
    */
   async newGrowth(tenantId: string, monthParam?: string) {
     const currentMonth = belgradeCurrentMonthKey();
@@ -362,39 +362,68 @@ export class DeviceService {
       OR: [{ tableDate: { gte, lt } }, { tableDate: null, createdAt: { gte, lt } }],
     };
 
-    const [newDevicesCount, newCompaniesCount, devices] = await Promise.all([
-      this.prisma.device.count({ where: { tenantId, ...inMonth } }),
-      this.prisma.company.count({ where: { tenantId, ...inMonth } }),
+    const dateInMonth = (d: Date) => d.getTime() >= gte.getTime() && d.getTime() < lt.getTime();
+
+    const [devices, churnRows] = await Promise.all([
       this.prisma.device.findMany({
         where: { tenantId, ...inMonth },
         include: {
-          company: { select: { name: true } },
+          company: { select: { id: true, name: true, tableDate: true, createdAt: true } },
           distributor: { select: { name: true } },
         },
         orderBy: [{ tableDate: 'desc' }, { createdAt: 'desc' }],
       }),
+      // Last Teron licence validTo in month ⇒ no coverage after month end.
+      this.prisma.$queryRaw<Array<{ companyId: string; name: string; lastValidTo: Date }>>`
+        SELECT c.id AS "companyId", c.name AS name, MAX(l."validTo") AS "lastValidTo"
+        FROM "Licence" l
+        INNER JOIN "Company" c ON c.id = l."companyId"
+        WHERE l."tenantId" = ${tenantId}
+        GROUP BY c.id, c.name
+        HAVING MAX(l."validTo") >= ${gte} AND MAX(l."validTo") < ${lt}
+        ORDER BY MAX(l."validTo") DESC
+      `,
     ]);
+
+    const mappedDevices = devices.map((d) => {
+      const effective = d.tableDate ?? d.createdAt;
+      const companyFirst = d.company
+        ? (d.company.tableDate ?? d.company.createdAt)
+        : null;
+      const isNewCompany = companyFirst != null && dateInMonth(companyFirst);
+      return {
+        id: d.id,
+        serialNo: d.serialNo ?? '',
+        name: d.name,
+        status: d.status,
+        tableDate: effective.toISOString(),
+        createdAt: effective.toISOString(),
+        companyId: d.company?.id ?? null,
+        companyName: d.company?.name ?? null,
+        distributorName: d.distributor?.name ?? null,
+        isNewCompany,
+      };
+    });
+
+    const newCompanyIds = new Set(
+      mappedDevices.filter((d) => d.isNewCompany && d.companyId).map((d) => d.companyId as string),
+    );
+
+    const churnedCompanies = churnRows.map((row) => ({
+      id: row.companyId,
+      name: row.name,
+      lastValidTo: new Date(row.lastValidTo).toISOString(),
+    }));
 
     return {
       month,
       earliestMonth,
       latestMonth,
-      newDevicesCount,
-      newCompaniesCount,
-      devices: devices.map((d) => {
-        const effective = d.tableDate ?? d.createdAt;
-        return {
-          id: d.id,
-          serialNo: d.serialNo ?? '',
-          name: d.name,
-          status: d.status,
-          /** Effective date used for month bucketing (tableDate preferred). */
-          tableDate: effective.toISOString(),
-          createdAt: effective.toISOString(),
-          companyName: d.company?.name ?? null,
-          distributorName: d.distributor?.name ?? null,
-        };
-      }),
+      newDevicesCount: mappedDevices.length,
+      newCompaniesCount: newCompanyIds.size,
+      devices: mappedDevices,
+      churnedCompaniesCount: churnedCompanies.length,
+      churnedCompanies,
     };
   }
 
