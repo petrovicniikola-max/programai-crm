@@ -1,11 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { AlignmentType, Document, Packer, Paragraph, TextRun } from 'docx';
+import { AlignmentType, Document, Packer, Paragraph, TabStopPosition, TabStopType, TextRun } from 'docx';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { formatSrDate } from './travel-order.util';
 
-const COMPANY = 'ESTUAR DOO';
 const COMPANY_LINE =
   'Privredno društvo ESTUAR DOO BEOGRAD sa sedištem u ul. Ustanička 194., Beograd-Zvezdara, PIB: 108953705';
 
@@ -55,19 +53,41 @@ function fullDate(iso: string): string {
   return `${d}.${m}.${y}.`;
 }
 
-function p(text: string, opts?: { bold?: boolean; center?: boolean; size?: number }): Paragraph {
+function p(
+  text: string,
+  opts?: { bold?: boolean; center?: boolean; size?: number; after?: number; before?: number },
+): Paragraph {
   return new Paragraph({
-    alignment: opts?.center ? AlignmentType.CENTER : AlignmentType.LEFT,
-    spacing: { after: 160 },
+    alignment: opts?.center ? AlignmentType.CENTER : AlignmentType.JUSTIFIED,
+    spacing: { after: opts?.after ?? 200, before: opts?.before ?? 0, line: 276 },
     children: [
       new TextRun({
         text,
         bold: opts?.bold,
-        size: opts?.size ?? 22,
-        font: 'Calibri',
+        size: opts?.size ?? 24,
+        font: 'Times New Roman',
       }),
     ],
   });
+}
+
+/** Radno mesto u rečenici odluke (npr. tehničara montaže...). */
+export function jobTitleForOdluka(title: string): string {
+  const trimmed = title.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return trimmed;
+  const ascii = trimmed
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (ascii === 'tehnicar montaze telekomunikacionih mreza') {
+    return 'tehničara montaže telekomunikacionih mreža';
+  }
+  if (ascii.startsWith('tehnicar ')) {
+    return `tehničara ${trimmed.slice(trimmed.indexOf(' ') + 1)}`
+      .replace(/montaze/gi, 'montaže')
+      .replace(/\bmreza\b/gi, 'mreža');
+  }
+  return trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
 }
 
 @Injectable()
@@ -169,25 +189,50 @@ export class TravelOrderDocumentService {
   }
 
   private odlukaDoc(order: TravelOrderDocInput): Document {
-    const start = formatSrDate(order.startDate);
-    const end = formatSrDate(order.endDate);
-    const decided = formatSrDate(order.decisionDate);
+    const start = fullDate(order.startDate);
+    const end = fullDate(order.endDate);
+    const decided = fullDate(order.decisionDate);
+    const title = jobTitleForOdluka(order.jobTitle);
     return new Document({
       sections: [
         {
+          properties: {
+            page: {
+              margin: { top: 1134, right: 1134, bottom: 1134, left: 1134 },
+            },
+          },
           children: [
-            p(`Na osnovu člana 118. Zakona o radu i za ${COMPANY_LINE}, direktor društva donosi:`),
-            p('ODLUKU', { bold: true, center: true, size: 32 }),
-            p('o službenom putu', { center: true }),
-            p('Za potrebe Privrednog društva ESTUAR DOO, određujem (ime i prezime):'),
-            p(`– ${order.decisionName} – ${order.jobTitle},`),
-            p(`da izvrši službeno putovanje na ${order.destination}, ${order.hostName}.`),
+            p(
+              `Na osnovu člana 118. Zakona o radu i za ${COMPANY_LINE}, direktor društva donosi:`,
+              { bold: true, size: 24, after: 400 },
+            ),
+            p('ODLUKU', { bold: true, center: true, size: 32, after: 80 }),
+            p('o službenom putu', { bold: true, center: true, size: 28, after: 400 }),
+            p('Za potrebe Privrednog društva ESTUAR DOO, određujem (ime i prezime):', {
+              after: 120,
+            }),
+            p(`-${order.decisionName} – ${title},`, { after: 200 }),
+            p(`da izvrši službeno putovanje na ${order.destination}, ${order.hostName}.`, {
+              after: 200,
+            }),
             p(
               `Službeno putovanje će se izvršiti u periodu od ${start} do ${end}, odnosno do završetka poslova za koje se upućuje.`,
+              { after: 200 },
             ),
-            p('Troškovi službenog putovanja padaju na teret Privrednog društva ESTUAR DOO u Beogradu.'),
-            p(`U Beogradu, ${decided}`),
-            p('Direktor'),
+            p(
+              'Troškovi službenog putovanja padaju na teret Privrednog društva ESTUAR DOO u Beogradu.',
+              { after: 400 },
+            ),
+            p('U Beogradu,___________________', { after: 200 }),
+            new Paragraph({
+              tabStops: [{ type: TabStopType.RIGHT, position: TabStopPosition.MAX }],
+              spacing: { before: 200, after: 200, line: 276 },
+              children: [
+                new TextRun({ text: decided, font: 'Times New Roman', size: 24 }),
+                new TextRun({ text: '\t', font: 'Times New Roman', size: 24 }),
+                new TextRun({ text: 'Direktor', font: 'Times New Roman', size: 24 }),
+              ],
+            }),
           ],
         },
       ],
