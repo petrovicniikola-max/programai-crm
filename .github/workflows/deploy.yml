@@ -1,6 +1,6 @@
 # Automatski deploy na produkciju pri push-u na main.
 # Radi na self-hosted runner-u na malini.
-# Ne koristi SSH sa interneta / VPS.
+# Koristi LAN compose (Caddy na 0.0.0.0:80), ne WireGuard/VPS prod.
 # Zahteva NOPASSWD sudo za git/docker (vidi docs/DEPLOY_SELF_HOSTED_PI.md).
 
 name: Deploy to production
@@ -18,24 +18,39 @@ jobs:
       - name: Deploy on Pi
         run: |
           set -euo pipefail
-          COMPOSE="sudo docker compose -p opt -f /opt/docker-compose.prod.yml --env-file /opt/.env"
+          COMPOSE_FILE="/opt/docker-compose.pi-local.yml"
+          COMPOSE="sudo docker compose -p opt -f ${COMPOSE_FILE} --env-file /opt/.env"
           LOCKDIR="/tmp/programai-deploy.lockdir"
           echo "→ Waiting for deploy lock..."
           while ! mkdir "$LOCKDIR" 2>/dev/null; do sleep 2; done
           trap 'rmdir "$LOCKDIR"' EXIT
+
+          if [[ -d /opt/.git ]]; then
+            echo "→ Pull /opt (crm-estuar stack)..."
+            sudo git -C /opt config --add safe.directory /opt || true
+            sudo git -C /opt pull --ff-only || true
+            sudo git -C /opt submodule update --init --recursive || true
+            if [[ -f /opt/Caddyfile.pi-local ]]; then
+              sudo cp /opt/Caddyfile.pi-local /opt/Caddyfile
+            fi
+            if [[ -f /opt/docker-compose.pi-local.yml ]]; then
+              COMPOSE_FILE="/opt/docker-compose.pi-local.yml"
+              COMPOSE="sudo docker compose -p opt -f ${COMPOSE_FILE} --env-file /opt/.env"
+            fi
+          fi
+
           echo "→ Pull programai-crm..."
           sudo git -C /opt/programai-crm config --add safe.directory /opt/programai-crm || true
-          sudo git -C /opt/programai-crm pull origin main
+          sudo git -C /opt/programai-crm fetch origin main
+          sudo git -C /opt/programai-crm checkout -B main origin/main
           echo "→ Pull programai-frontend..."
           sudo git -C /opt/programai-frontend config --add safe.directory /opt/programai-frontend || true
-          sudo git -C /opt/programai-frontend pull origin main
+          sudo git -C /opt/programai-frontend fetch origin main
+          sudo git -C /opt/programai-frontend checkout -B main origin/main
+
           echo "→ Cleanup stale containers..."
-          sudo docker rm -f programai_backend programai_frontend programai_postgres programai_redis 2>/dev/null || true
-          sudo docker ps -aq --filter "name=_programai_backend$" | xargs -r sudo docker rm -f || true
-          sudo docker ps -aq --filter "name=_programai_frontend$" | xargs -r sudo docker rm -f || true
-          sudo docker ps -aq --filter "name=_programai_postgres$" | xargs -r sudo docker rm -f || true
-          sudo docker ps -aq --filter "name=_programai_redis$" | xargs -r sudo docker rm -f || true
-          echo "→ Build and restart containers..."
+          sudo docker rm -f programai_backend programai_frontend programai_postgres programai_redis programai_caddy programai_mapa 2>/dev/null || true
+          echo "→ Build and restart containers (LAN)..."
           $COMPOSE down --remove-orphans || true
           $COMPOSE build --no-cache
           $COMPOSE up -d --remove-orphans
@@ -43,5 +58,6 @@ jobs:
           sudo docker exec programai_backend npx prisma migrate deploy || true
           echo "→ Prisma db push (schema sync fallback)..."
           sudo docker exec programai_backend npx prisma db push
+          echo "→ Listening ports..."
+          sudo docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
           echo "→ Done."
-          $COMPOSE ps
