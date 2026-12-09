@@ -268,7 +268,7 @@ export class DeviceController {
 
   @ApiOperation({
 
-    summary: 'New devices/companies in a calendar month (Europe/Belgrade), for Novi klijenti',
+    summary: 'New devices/companies by Teron sheet date (tableDate / Važenje od) in a Belgrade month',
 
   })
 
