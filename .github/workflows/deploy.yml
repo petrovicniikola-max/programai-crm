@@ -1,6 +1,6 @@
 # Automatski deploy na produkciju pri push-u na main.
-# Secrets: DEPLOY_SSH_PRIVATE_KEY, SERVER_HOST, SERVER_USER
-# Opciono: SERVER_PORT (podrazumevano 22; za VPS→Pi forward koristi 2222)
+# Radi na self-hosted runner-u na malini (label: pi).
+# Ne koristi SSH sa interneta / VPS.
 
 name: Deploy to production
 
@@ -11,86 +11,34 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, ARM64, pi]
     timeout-minutes: 45
     steps:
-      - name: Check whether GitHub can reach the deploy SSH port
-        env:
-          SERVER_HOST: ${{ secrets.SERVER_HOST }}
-          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+      - name: Deploy on Pi
         run: |
           set -euo pipefail
-          PORT="${SERVER_PORT:-22}"
-          export PORT
-          python3 - << 'PY'
-          import ipaddress, os, socket
-          host = os.environ.get("SERVER_HOST", "").strip()
-          port = int(os.environ.get("PORT", "22"))
-          if not host:
-              print("SERVER_HOST is empty.")
-              raise SystemExit(1)
-          try:
-              ip = socket.getaddrinfo(host, port)[0][4][0]
-          except OSError as e:
-              print(f"DNS failed ({type(e).__name__}). GitHub cannot resolve SERVER_HOST.")
-              print("A LAN name such as CRM only works on the home network.")
-              raise SystemExit(1)
-          addr = ipaddress.ip_address(ip)
-          if addr.is_private or addr.is_loopback or addr.is_link_local:
-              print("SERVER_HOST resolves to a private address.")
-              print("GitHub runners are on the internet and cannot open that address.")
-              raise SystemExit(2)
-          print("SERVER_HOST resolves to a public address. The address is not printed.")
-          print(f"Will probe TCP port {port}.")
-          PY
-          echo "Probing TCP port ${PORT} for 15s..."
-          if timeout 15 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$SERVER_HOST" "$PORT"; then
-            echo "Port ${PORT} accepted a connection."
-          else
-            echo "Port ${PORT} did not answer within 15s."
-            echo "Public host is reachable in DNS, but this SSH port is closed or not forwarded to the Pi."
-            echo "See docs/DEPLOY_SSH_VIA_VPS.md"
-            exit 3
-          fi
-
-      - name: Deploy via SSH
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
-          SERVER_HOST: ${{ secrets.SERVER_HOST }}
-          SERVER_USER: ${{ secrets.SERVER_USER }}
-          SERVER_PORT: ${{ secrets.SERVER_PORT }}
-        run: |
-          set -e
-          PORT="${SERVER_PORT:-22}"
-          mkdir -p ~/.ssh
-          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p "$PORT" -H "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new "${SERVER_USER}@${SERVER_HOST}" '
-            set -e
-            COMPOSE="docker compose -p opt -f /opt/docker-compose.prod.yml --env-file /opt/.env"
-            LOCKDIR="/tmp/programai-deploy.lockdir"
-            echo "→ Waiting for deploy lock..."
-            while ! mkdir "$LOCKDIR" 2>/dev/null; do sleep 2; done
-            trap "rmdir \"$LOCKDIR\"" EXIT
-            echo "→ Pull programai-crm..."
-            cd /opt/programai-crm && git pull origin main
-            echo "→ Pull programai-frontend..."
-            cd /opt/programai-frontend && git pull origin main
-            echo "→ Cleanup stale containers..."
-            docker rm -f programai_backend programai_frontend programai_postgres programai_redis 2>/dev/null || true
-            docker ps -aq --filter "name=_programai_backend$" | xargs -r docker rm -f || true
-            docker ps -aq --filter "name=_programai_frontend$" | xargs -r docker rm -f || true
-            docker ps -aq --filter "name=_programai_postgres$" | xargs -r docker rm -f || true
-            docker ps -aq --filter "name=_programai_redis$" | xargs -r docker rm -f || true
-            echo "→ Build and restart containers..."
-            $COMPOSE down --remove-orphans || true
-            $COMPOSE build --no-cache
-            $COMPOSE up -d --remove-orphans
-            echo "→ Prisma migrate deploy..."
-            docker exec programai_backend npx prisma migrate deploy || true
-            echo "→ Prisma db push (schema sync fallback)..."
-            docker exec programai_backend npx prisma db push
-            echo "→ Done."
-            $COMPOSE ps
-          '
+          COMPOSE="docker compose -p opt -f /opt/docker-compose.prod.yml --env-file /opt/.env"
+          LOCKDIR="/tmp/programai-deploy.lockdir"
+          echo "→ Waiting for deploy lock..."
+          while ! mkdir "$LOCKDIR" 2>/dev/null; do sleep 2; done
+          trap 'rmdir "$LOCKDIR"' EXIT
+          echo "→ Pull programai-crm..."
+          cd /opt/programai-crm && git pull origin main
+          echo "→ Pull programai-frontend..."
+          cd /opt/programai-frontend && git pull origin main
+          echo "→ Cleanup stale containers..."
+          docker rm -f programai_backend programai_frontend programai_postgres programai_redis 2>/dev/null || true
+          docker ps -aq --filter "name=_programai_backend$" | xargs -r docker rm -f || true
+          docker ps -aq --filter "name=_programai_frontend$" | xargs -r docker rm -f || true
+          docker ps -aq --filter "name=_programai_postgres$" | xargs -r docker rm -f || true
+          docker ps -aq --filter "name=_programai_redis$" | xargs -r docker rm -f || true
+          echo "→ Build and restart containers..."
+          $COMPOSE down --remove-orphans || true
+          $COMPOSE build --no-cache
+          $COMPOSE up -d --remove-orphans
+          echo "→ Prisma migrate deploy..."
+          docker exec programai_backend npx prisma migrate deploy || true
+          echo "→ Prisma db push (schema sync fallback)..."
+          docker exec programai_backend npx prisma db push
+          echo "→ Done."
+          $COMPOSE ps
