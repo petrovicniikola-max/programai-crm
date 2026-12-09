@@ -41,18 +41,25 @@ sudo ./svc.sh status
 
 Provera u GitHubu: Settings → Actions → Runners → `crm-pi` treba da bude **Idle** / zelen.
 
-## 3. Dozvole za Docker
+## 3. Dozvole (sudo bez lozinke za deploy)
 
-Runner mora da pokrene `docker` bez interaktivnog sudo:
+`/opt` je root-ovlasnik, pa runner koristi `sudo git` / `sudo docker`.
+Jednom na malini:
 
 ```bash
-sudo usermod -aG docker crmestuar
-# odjavi se / uloguj ponovo, ili:
-newgrp docker
-docker ps
+sudo tee /etc/sudoers.d/crm-deploy >/dev/null <<'EOF'
+crmestuar ALL=(root) NOPASSWD: /usr/bin/git, /usr/bin/docker, /usr/bin/docker-compose
+EOF
+sudo chmod 440 /etc/sudoers.d/crm-deploy
+sudo visudo -cf /etc/sudoers.d/crm-deploy
+
+# Brza provera (ne sme da pita lozinku):
+sudo -n git -C /opt/programai-crm status
+sudo -n docker ps
 ```
 
-Ako `git pull` u `/opt/...` traži sudo, podesi vlasništvo ili sudoers samo za te putanje.
+Ako `docker compose` ide preko plugin-a i sudo i dalje pita lozinku, dodaj i putanju
+koju vrati `sudo which docker` / `dpkg -L docker-compose-plugin | grep docker-compose`.
 
 ## 4. Secrets
 
