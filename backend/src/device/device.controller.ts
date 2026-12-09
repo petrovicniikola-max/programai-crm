@@ -264,7 +264,7 @@ export class DeviceController {
 
   @UseGuards(PermissionsGuard)
 
-  @RequirePermission('devices', 'view')
+  @RequirePermission('newClients', 'view')
 
   @ApiOperation({
 

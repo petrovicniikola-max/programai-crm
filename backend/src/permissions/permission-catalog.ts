@@ -17,6 +17,7 @@ export const PERMISSION_CATALOG: {
   { key: 'tickets', label: 'Tickets', groupKey: null, sortOrder: 30 },
   { key: 'sales', label: 'Prodaja', groupKey: null, sortOrder: 40 },
   { key: 'clients', label: 'Korisnici', groupKey: null, sortOrder: 50 },
+  { key: 'newClients', label: 'Novi klijenti', groupKey: null, sortOrder: 55 },
   { key: 'devices', label: 'Devices', groupKey: null, sortOrder: 60 },
   { key: 'distributors', label: 'Distributeri', groupKey: null, sortOrder: 70 },
   { key: 'licences', label: 'Licences', groupKey: null, sortOrder: 80 },
