@@ -26,8 +26,9 @@ tar xzf ./actions-runner-linux-arm64.tar.gz
 ./config.sh --url https://github.com/petrovicniikola-max/programai-crm \
   --token PASTE_TOKEN_FROM_GITHUB \
   --name crm-pi \
-  --labels pi \
   --work _work
+# Labels self-hosted / Linux / ARM64 se dodaju same.
+# Opciono: --labels pi
 ```
 
 Pokreni kao servis (ostaje posle reboot-a):
