@@ -200,6 +200,31 @@ export class TravelOrdersService {
     }
     const names = this.documents.filenames(order.number);
     const filename = kind === 'nalog' ? names.nalogName : names.odlukaName;
+    // Uploads live in the container FS; redeploy can wipe them. Rebuild on demand.
+    if (!(await this.documents.exists(order.id, filename))) {
+      await this.documents.write({
+        id: order.id,
+        number: order.number,
+        employeeName: order.employeeName,
+        decisionName: order.decisionName,
+        jobTitle: order.jobTitle,
+        origin: order.origin,
+        destination: order.destination,
+        hostName: order.hostName,
+        task: order.task,
+        transport: order.transport,
+        startDate: order.startDate.toISOString().slice(0, 10),
+        endDate: order.endDate.toISOString().slice(0, 10),
+        departTime: order.departTime,
+        returnTime: order.returnTime,
+        dayCount: order.dayCount,
+        dailyRate: order.dailyRate,
+        totalAmount: order.totalAmount,
+        totalInWords: order.totalInWords,
+        decisionDate: order.decisionDate.toISOString().slice(0, 10),
+        settlementDate: order.settlementDate.toISOString().slice(0, 10),
+      });
+    }
     const buffer = await this.documents.read(order.id, filename);
     return { buffer, filename };
   }
