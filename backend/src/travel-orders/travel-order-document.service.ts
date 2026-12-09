@@ -88,6 +88,15 @@ export class TravelOrderDocumentService {
     return fs.readFile(path.join(process.cwd(), 'uploads', 'travel-orders', id, filename));
   }
 
+  async exists(id: string, filename: string): Promise<boolean> {
+    try {
+      await fs.access(path.join(process.cwd(), 'uploads', 'travel-orders', id, filename));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   filenames(number: string): { nalogName: string; odlukaName: string } {
     return {
       nalogName: `putni-nalog-${number}.pdf`,
